@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panel - Alertas de emergencia</title>
+<style>
+  body { font-family: Arial, sans-serif; max-width: 900px; margin: 24px auto; padding: 0 16px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { border: 1px solid #ccc; padding: 6px 8px; text-align: left; }
+  th { background: #f2f2f2; }
+  .valor { font-size: 22px; font-weight: bold; width: 110px; text-align: center; }
+  .pendiente { color: #b00020; font-weight: bold; }
+  .barras { display: flex; align-items: flex-end; gap: 2px; height: 110px; border-bottom: 1px solid #999; }
+  .col { flex: 1; display: flex; flex-direction: column-reverse; height: 100%; }
+  .boton { background: #4a6fa5; }
+  .vibracion { background: #e0a030; }
+  .horas { display: flex; gap: 2px; font-size: 11px; color: #666; }
+  .horas span { flex: 1; text-align: center; }
+</style>
+</head>
+<body>
+  <h1>Alertas de emergencia - adulto mayor</h1>
+  <p>Estado: <span id="estado">conectando...</span> (se actualiza cada 2 segundos)</p>
+
+  <h2>Indicadores</h2>
+  <table>
+    <tr><td class="valor" id="pendientes">-</td><td>Alertas sin atender</td></tr>
+    <tr><td class="valor" id="ultimaHora">-</td><td>Eventos en la ultima hora</td></tr>
+    <tr><td class="valor" id="entregadas">-</td><td>Notificaciones entregadas al celular</td></tr>
+  </table>
+  <p>Pulsaciones del boton: <b id="pulsaciones">-</b> | Vibraciones: <b id="vibraciones">-</b> | Total: <b id="total">-</b></p>
+
+  <h2>Eventos por hora (hoy)</h2>
+  <div class="barras" id="barras"></div>
+  <div class="horas" id="horas"></div>
+  <p><span class="boton">&nbsp;&nbsp;&nbsp;</span> Boton &nbsp; <span class="vibracion">&nbsp;&nbsp;&nbsp;</span> Vibracion</p>
+
+  <h2>Registro de eventos</h2>
+  <table>
+    <tr><th>#</th><th>Tipo</th><th>Fecha y hora</th><th>Notificacion</th><th>Estado</th><th>Acciones</th></tr>
+    <tbody id="filas"></tbody>
+  </table>
+
+<script>
+  let editando = null;   // id del evento que se esta atendiendo
+  let nota = "";
+  let ultimaTabla = "";
+
+  // ----- Indicadores y grafica -----
+  function mostrarIndicadores(ind, eventos) {
+    document.getElementById("pendientes").textContent = ind.alertas_pendientes;
+    document.getElementById("pendientes").className = ind.alertas_pendientes > 0 ? "valor pendiente" : "valor";
+    document.getElementById("ultimaHora").textContent = ind.eventos_ultima_hora;
+    document.getElementById("entregadas").textContent = ind.notificaciones_entregadas + " %";
+
+    document.getElementById("pulsaciones").textContent = eventos.filter(e => e.tipo === "boton").length;
+    document.getElementById("vibraciones").textContent = eventos.filter(e => e.tipo === "vibracion").length;
+    document.getElementById("total").textContent = eventos.length;
+
+    let maximo = 1;
+    for (const h of ind.eventos_por_hora) maximo = Math.max(maximo, h.boton + h.vibracion);
+
+    let barras = "", horas = "";
+    for (const h of ind.eventos_por_hora) {
+      barras += '<div class="col" title="' + h.hora + ':00">' +
+                '<div class="boton" style="height:' + (h.boton * 100 / maximo) + '%"></div>' +
+                '<div class="vibracion" style="height:' + (h.vibracion * 100 / maximo) + '%"></div></div>';
+      horas += "<span>" + (h.hora % 3 === 0 ? h.hora : "") + "</span>";
+    }
+    document.getElementById("barras").innerHTML = barras;
+    document.getElementById("horas").innerHTML = horas;
+  }
+
+  // ----- Tabla de eventos -----
+  function mostrarTabla(eventos) {
+    const nuevaTabla = JSON.stringify(eventos) + editando;
+    if (nuevaTabla === ultimaTabla) return;   // si nada cambio, no se redibuja
+    ultimaTabla = nuevaTabla;
+
+    let html = "";
+    for (const e of eventos) {
+      let estado = e.atendido ? "Atendido" : '<span class="pendiente">Pendiente</span>';
+      if (e.nota) estado += "<br><small>" + e.nota + "</small>";
+
+      let acciones;
+      if (editando === e.id) {
+        acciones = '<input id="nota" placeholder="Nota (opcional)"> ' +
+                   '<button onclick="guardar(' + e.id + ')">Guardar</button> ' +
+                   '<button onclick="cancelar()">Cancelar</button>';
+      } else if (e.atendido) {
+        acciones = '<button onclick="reabrir(' + e.id + ')">Reabrir</button> ' +
+                   '<button onclick="borrar(' + e.id + ')">Borrar</button>';
+      } else {
+        acciones = '<button onclick="atender(' + e.id + ')">Atender</button> ' +
+                   '<button onclick="borrar(' + e.id + ')">Borrar</button>';
+      }
+
+      html += "<tr><td>" + e.id + "</td>" +
+              "<td>" + (e.tipo === "boton" ? "Boton" : "Vibracion") + "</td>" +
+              "<td>" + new Date(e.timestamp).toLocaleString("es-MX") + "</td>" +
+              "<td>" + (e.notificado ? "Enviada" : "Fallo") + "</td>" +
+              "<td>" + estado + "</td>" +
+              "<td>" + acciones + "</td></tr>";
+    }
+    document.getElementById("filas").innerHTML = html || '<tr><td colspan="6">Todavia no hay eventos.</td></tr>';
+
+    const campo = document.getElementById("nota");
+    if (campo) {
+      campo.value = nota;
+      campo.oninput = () => { nota = campo.value; };
+      campo.focus();
+    }
+  }
+
+  // ----- Acciones: PUT y DELETE -----
+  function atender(id) { editando = id; nota = ""; actualizar(); }
+  function cancelar() { editando = null; actualizar(); }
+
+  async function guardar(id) {
+    await fetch("eventos/" + id, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ atendido: true, nota: nota })
+    });
+    editando = null;
+    actualizar();
+  }
+
+  async function reabrir(id) {
+    await fetch("eventos/" + id, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ atendido: false })
+    });
+    actualizar();
+  }
+
+  async function borrar(id) {
+    if (!confirm("Borrar el evento #" + id + "?")) return;
+    await fetch("eventos/" + id, { method: "DELETE" });
+    actualizar();
+  }
+
+  // ----- Pedir los datos al servicio web cada 2 segundos -----
+  async function actualizar() {
+    try {
+      const eventos = await fetch("eventos").then(r => r.json());
+      const indicadores = await fetch("eventos/indicadores").then(r => r.json());
+      mostrarIndicadores(indicadores, eventos);
+      mostrarTabla(eventos);
+      document.getElementById("estado").textContent = "conectado, " + new Date().toLocaleTimeString("es-MX");
+    } catch (error) {
+      document.getElementById("estado").textContent = "sin conexion con el servicio";
+    }
+  }
+
+  actualizar();
+  setInterval(actualizar, 2000);
+</script>
+</body>
+</html>
